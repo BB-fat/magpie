@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/yetone/magpie/internal/steady"
 )
 
 const tuiRuntimeToolJournalMaxBytes = 16 << 20
@@ -137,6 +139,57 @@ func (j *tuiRuntimeInteractiveToolJournal) readLocked() ([]tuiRuntimeInteractive
 		out = append(out, e)
 	}
 	return out, nil
+}
+
+// prune expires whole call histories by their latest evidence. Keeping each
+// registration beside its result preserves the journal's transition checks.
+func (j *tuiRuntimeInteractiveToolJournal) prune(cutoff time.Time) (int, error) {
+	if j == nil {
+		return 0, nil
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	unlock, err := tuiRuntimeLockInteractiveToolJournal(j.path)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	records, err := j.readLocked()
+	if err != nil {
+		return 0, err
+	}
+	latest := map[string]time.Time{}
+	for _, e := range records {
+		at, err := time.Parse(time.RFC3339Nano, e.At)
+		if err != nil {
+			return 0, fmt.Errorf("tool journal timestamp: %w", err)
+		}
+		key := e.Session + ":" + e.Call
+		if at.After(latest[key]) {
+			latest[key] = at
+		}
+	}
+	kept := make([]tuiRuntimeInteractiveToolEvidence, 0, len(records))
+	var data bytes.Buffer
+	for _, e := range records {
+		if !latest[e.Session+":"+e.Call].After(cutoff) {
+			continue
+		}
+		kept = append(kept, e)
+		line, err := json.Marshal(e)
+		if err != nil {
+			return 0, err
+		}
+		data.Write(line)
+		data.WriteByte('\n')
+	}
+	if len(kept) == len(records) {
+		return 0, nil
+	}
+	if err := steady.WriteFile(j.path, data.Bytes(), 0o600); err != nil {
+		return 0, err
+	}
+	return len(records) - len(kept), nil
 }
 
 func (j *tuiRuntimeInteractiveToolJournal) append(e tuiRuntimeInteractiveToolEvidence) error {

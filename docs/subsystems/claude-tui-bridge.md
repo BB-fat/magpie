@@ -373,7 +373,7 @@ next request: `TestClaudeTUIRuntimeReplyRecorderKeepsMessagesBlocks`;
 another API's client is recorded as before), the native session,
 the uuid of the reply's last transcript row, the session's cwd, the model,
 the instruction key and the tool-definitions hash. They live in
-`<config>/claude-tui/claude-native-checkpoints.json` (30 days, 256 per
+`<config>/claude-tui/claude-native-checkpoints.json` (24 hours, 256 per
 scope, 4096 in all, oldest first); a store that doesn't read is not resumed
 from and not written over. A save holds the store's lock across its write
 and sync; a read never takes it, since the file is replaced by rename
@@ -462,7 +462,7 @@ are the head of the prefix Anthropic cached, so dropping them wrote the
 whole conversation to the cache again (a reported deployment 10-27: cache_read 0 and
 1249, ~130k written, on both compactions). A checkpoint records the hash of
 its run's definitions (`keepInteractiveTools`, kept by hash in
-`<config>/claude-tui/claude-interactive-tools/`; unused for 30 days they
+`<config>/claude-tui/claude-interactive-tools/`; unused for 24 hours they
 go), and a resumed no-tools turn loads them (`heldTools`). The turn is
 told no tools are available (`tuiRuntimeHeldToolsConstraint`); a call of a
 held tool is answered as not executed by `mcpCall` and its transcript row
@@ -488,9 +488,24 @@ session with a header when no native checkpoint is deeper. A point's
 session resumed in place makes that checkpoint dirty only when it names
 the same session. Checkpoints live in
 `<config>/claude-tui/claude-interactive-sessions.json`; one that doesn't
-read is refused, never taken for none, and those not used for 30 days go.
+read is refused, never taken for none, and those not used for 24 hours go.
 The safeguards beta is resolved before matching a live run, so unchanged
 safeguards continue the same tool call.
+
+A saved account's sessions and checkpoints expire after 24 hours without
+activity (`claudeAccountSessionTTL`). The gateway sweeps at startup and every
+hour (`keepClaudeAccountSessions`), and an expired checkpoint is never offered
+for resume even before its sweep. The next request rebuilds from the client's
+history. The sweep removes the transcript, its per-session and subagent
+folders, `sessions` and `session-env` entries, Claude Code's per-session temp
+files, the native work directory, old paste-cache entries, held tool
+definitions, and expired durable tool-journal calls (each call's registration
+and result removed together). Only magpie's `claude-accounts/<hash>` directories and native
+work directories are covered, never the user's own `~/.claude`. Live runs,
+shelved sessions, native resume claims, and sessions named by a fresh
+checkpoint are protected. Physical deletion uses the files' last write times;
+an unreadable checkpoint store defers the whole pass rather than being treated
+as no sessions.
 
 Checkpoint format version 2 stores `instruction_key`, the fingerprint of
 the rendered external system instructions, instead of the old catch-all

@@ -54,7 +54,7 @@ const (
 	tuiRuntimeNativeCheckpointVersion  = 1
 	tuiRuntimeNativeCheckpointMost     = 4096
 	tuiRuntimeNativeCheckpointPerScope = 256
-	tuiRuntimeNativeCheckpointLongest  = 30 * 24 * time.Hour
+	tuiRuntimeNativeCheckpointLongest  = claudeAccountSessionTTL
 )
 
 // tuiRuntimeNativeCheckpointMu serializes saves, each a load, change and
@@ -239,6 +239,7 @@ func tuiRuntimeFindNativeCheckpoint(req *tuiRuntimeRequest, model string) (tuiRu
 	if len(store.Points) == 0 {
 		return tuiRuntimeNativeCheckpoint{}, nil, false
 	}
+	cutoff := time.Now().Add(-claudeAccountSessionTTL)
 	digests := tuiRuntimePrefixDigests(req.scope, req.Messages)
 	for i := len(req.Messages) - 1; i >= 0; i-- {
 		if req.Messages[i].Role != "assistant" {
@@ -246,7 +247,7 @@ func tuiRuntimeFindNativeCheckpoint(req *tuiRuntimeRequest, model string) (tuiRu
 		}
 		key := req.scope + "\x00" + tuiRuntimeNativeCheckpointPrefix(req.Messages[i], digests[i])
 		p, ok := store.Points[key]
-		if !ok || (p.Model != "" && p.Model != model) {
+		if !ok || claudeAccountSessionExpired(p.UpdatedAt, cutoff) || (p.Model != "" && p.Model != model) {
 			continue
 		}
 		// New user input, or the complete results of this reply's calls.

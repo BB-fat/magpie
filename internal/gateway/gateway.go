@@ -808,6 +808,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	// need is checked as it starts (claude_tui.go)
 	tuiServer.Store(s)
 	go s.startClaudeTUI(ctx)
+	go s.keepClaudeAccountSessions(ctx)
 	// a socket handed over (handover.go): the magpie that had it stops
 	// accepting once told this one serves on it
 	if ack := takeAck(); ack != nil {

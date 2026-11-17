@@ -178,9 +178,9 @@ func tuiRuntimeWriteInteractiveSessionState(state tuiRuntimeInteractiveSessionSt
 	// A bounded state file is enough for continuity while avoiding an
 	// unbounded collection of conversations that can no longer share a live
 	// Anthropic prompt cache anyway.
-	cutoff := time.Now().Add(-30 * 24 * time.Hour)
+	cutoff := time.Now().Add(-claudeAccountSessionTTL)
 	for k, v := range state.Sessions {
-		if !v.UpdatedAt.IsZero() && v.UpdatedAt.Before(cutoff) {
+		if claudeAccountSessionExpired(v.UpdatedAt, cutoff) {
 			delete(state.Sessions, k)
 		}
 	}
@@ -236,6 +236,9 @@ func (b *tuiRuntimeSubscriptionBridge) loadInteractiveSession(owner, outerSessio
 		return tuiRuntimeInteractiveSessionEntry{}, false, tuiRuntimeErrInteractiveSessionStoreInvalid
 	}
 	e, ok := state.Sessions[tuiRuntimeInteractiveSessionStateKey(owner, outerSession)]
+	if ok && claudeAccountSessionExpired(e.UpdatedAt, time.Now().Add(-claudeAccountSessionTTL)) {
+		return tuiRuntimeInteractiveSessionEntry{}, false, nil
+	}
 	return e, ok, nil
 }
 
@@ -277,10 +280,13 @@ func (r *tuiRuntimeSubscriptionRun) persistFirstToolAnchorLocked() error {
 	}
 	key := tuiRuntimeInteractiveSessionStateKey(r.owner, r.outerSession)
 	if old, ok := state.Sessions[key]; ok {
-		if old.SessionID == r.sessionID && old.Dirty && old.ConvKey == r.firstTurnAnchorKey && old.ReplyKey == "" {
+		if claudeAccountSessionExpired(old.UpdatedAt, time.Now().Add(-claudeAccountSessionTTL)) {
+			delete(state.Sessions, key)
+		} else if old.SessionID == r.sessionID && old.Dirty && old.ConvKey == r.firstTurnAnchorKey && old.ReplyKey == "" {
 			return nil // second callback or a repeated native init event
+		} else {
+			return errors.New("a distinct checkpoint already owns this conversation")
 		}
-		return errors.New("a distinct checkpoint already owns this conversation")
 	}
 	state.Sessions[key] = tuiRuntimeInteractiveSessionEntry{
 		SessionID: r.sessionID, Model: r.model, ThreadKey: r.threadKey,
@@ -302,8 +308,8 @@ func (b *tuiRuntimeSubscriptionBridge) markInteractiveSessionDirty(owner, outerS
 	}
 	key := tuiRuntimeInteractiveSessionStateKey(owner, outerSession)
 	e, ok := state.Sessions[key]
-	if !ok {
-		return errors.New("checkpoint missing; refusing native resume without dirty state")
+	if !ok || claudeAccountSessionExpired(e.UpdatedAt, time.Now().Add(-claudeAccountSessionTTL)) {
+		return errors.New("checkpoint missing or expired; refusing native resume without dirty state")
 	}
 	if e.Dirty {
 		return nil

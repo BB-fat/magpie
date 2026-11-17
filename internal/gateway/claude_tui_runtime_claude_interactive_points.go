@@ -179,7 +179,7 @@ const tuiRuntimeHeldToolsConstraint = "<current_turn_constraint>\nNo tools are a
 
 const tuiRuntimeHeldToolsRefusal = "No tools are available for this request; the tool was NOT executed. Answer in text only."
 
-const tuiRuntimeInteractiveToolsLongest = 30 * 24 * time.Hour
+const tuiRuntimeInteractiveToolsLongest = claudeAccountSessionTTL
 
 func tuiRuntimeInteractiveToolsDir() string {
 	return filepath.Join(tuiRuntimeMustStateDir(), "claude-interactive-tools")
@@ -187,7 +187,7 @@ func tuiRuntimeInteractiveToolsDir() string {
 
 // keepInteractiveTools keeps a run's MCP tool definitions by their hash,
 // for a later held turn of its session, and returns the hash ("" when they
-// could not be kept). Kept definitions unused for 30 days go.
+// could not be kept). Kept definitions unused for 24 hours go.
 func tuiRuntimeKeepInteractiveTools(defs []byte) string {
 	if len(defs) == 0 || string(defs) == "null" || string(defs) == "[]" {
 		return ""

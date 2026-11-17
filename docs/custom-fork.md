@@ -43,6 +43,19 @@ stop magpie with an error):
 Example for a 1GB box: `MAGPIE_CLAUDE_IDLE_MAX=1` and/or
 `MAGPIE_CLAUDE_IDLE_TTL=10m`.
 
+## Claude account session retention (disk)
+
+Saved Claude accounts keep resumable sessions for **24 hours after their last
+activity**. A gateway sweep runs at startup and hourly. It expires the native
+checkpoints and removes transcripts, per-session and subagent directories,
+`sessions`/`session-env` state, temporary images, native work directories, old
+paste-cache entries, held tool definitions and expired durable tool-journal
+calls. Active runs, shelved sessions
+and fresh checkpoints are protected; an expired conversation is rebuilt from
+the client's next request. The user's own `~/.claude` is not swept. This is
+separate from the idle-process TTL above. See
+[Claude TUI bridge](subsystems/claude-tui-bridge.md#the-outer-conversations-checkpoint).
+
 ## Claude TUI safeguards
 
 Interactive mode supports serialized safeguards extra-body JSON up to 64 KiB.

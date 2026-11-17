@@ -1531,7 +1531,10 @@ Code's `--resume` picker lists them while they last. That project is never
 swept: only magpie's own folder is (`sweepSessions`). A run's session is
 removed there by its id, when it ends or is discarded (`removeSession`).
 A session that a stopped gateway left there, and its temp files, stay
-there as the user's own sessions do; a sweep can't tell them apart.
+there as the user's own sessions do; a sweep can't tell them apart. A saved
+account's separate 24-hour retention sweep still covers its caller-folder
+projects, as [the TUI bridge's session retention](claude-tui-bridge.md#the-outer-conversations-checkpoint)
+describes; it never covers the user's own `~/.claude`.
 
 ## Files a run leaves
 
@@ -1548,6 +1551,11 @@ there as the user's own sessions do; a sweep can't tell them apart.
   in which nothing changed for `tempLongest` (a day). The folder is
   the run's work folder's for every account, and another account's session files
   are in its own config folder.
+- Saved-account retention: after 24 hours without activity, the startup and
+  hourly sweep (`claudeAccountSessionTTL`, `keepClaudeAccountSessions`) removes
+  the session and its related `sessions`, `session-env`, paste-cache and temp
+  files. Live and freshly checkpointed sessions are kept. This supplements
+  `sweepSessions`; it does not shorten the idle process's own TTL.
 
 A run started anew still sends every image in the conversation. Replacing
 earlier images with a placeholder would change what the model sees, and
