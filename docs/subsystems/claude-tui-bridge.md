@@ -112,7 +112,7 @@ from the fork's per-account mode control.
 | `HelperArgv` | magpie's own executable, `claude-mcp-helper` |
 | `MCPServer` | `claudebridge.MCPServerName()` |
 | `CallbackBase`, `AddCallback`, `DropCallback` | `tuiRuntimeCallbackBaseURL`, and `lanGuard`'s `ownCallback` tokens |
-| `Room`, `Leave` | `claudeRoom.take`, `claudeRoom.leave` |
+| `Room`, `Leave` | `claudeRoom.takeStarting` (its `up` said at the wrapper's first line), `claudeRoom.leave` |
 | `Env` | the account's proxy (`netproxy.EnvForBunWith`), `CLAUDE_CONFIG_DIR`, `IS_SANDBOX` as root |
 | `MaxRSS` | `claudeTuiMaxRSSMiB`, else `claudeRunBudget` |
 | `CanSearch`, `SearchHandler`, `NoteLimits`, `MovedOff` | the gateway's search availability and web search, `provider.NoteClaudeLimits`, `provider.ClaudeCodeMovedOff` |
@@ -246,7 +246,12 @@ choice controls both the launch flag and work-directory settings.
   it once, after the whole tree has ended (the goroutine after
   `tree.Wait` in `startInteractiveWithPromptImages`). A place is held while
   the run waits on tool calls. A run that finds no room is answered 503
-  (`tuiRuntimeRoomError`), as the standard bridge's is.
+  (`tuiRuntimeRoomError`), as the standard bridge's is. The place counts as
+  starting until the wrapper's first line (`tuiRuntimeUpOnOutput`:
+  `bridge_ready`, or the turn's `system/init`), so no more Claude Code start
+  at once than `claudeStartsMost`, and a new one waits for memory left
+  ([claudeRoom](claude-subscription-bridge.md#how-many-claude-code-processes-run-clauderoom-2956)).
+  `TestClaudeTUIRunIsUpAtItsFirstLine`.
 - Abort/finish fences native startup before removing the run. A run closed
   while waiting for room cannot launch later. An already-admitted process
   start publishes its tree and completion signal before teardown inspects
@@ -261,7 +266,10 @@ choice controls both the launch flag and work-directory settings.
   resident memory together past `MaxRSS` ends the run with an error naming
   `claudeTuiMaxRSSMiB`; a reading that fails ends nothing. It is a
   reading, not a limit: systemd's `MemoryHigh`/`MemoryMax` are the hard
-  ones, if wanted.
+  ones, if wanted. The wrapper is given `oom_score_adj` 500 as it starts,
+  which what it starts inherits, and `look` gives it to each descendant it
+  first sees (`claudeOOMAdjust`): the kernel ends a run before the gateway.
+  `TestClaudeTUITreeIsFirstForTheOOMKiller`.
 - Ending a run (`abort`): SIGINT to the wrapper, whose teardown ends its
   tmux; after `tuiRuntimeInteractiveAbortGrace` (5s), the group and every process
   noted under it are killed, by pid and start time, never by name. The

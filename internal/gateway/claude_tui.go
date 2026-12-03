@@ -192,8 +192,8 @@ func tuiConfig() *tuiRuntimeConfig {
 		},
 		AddCallback:  addCallback,
 		DropCallback: dropCallback,
-		Room: func(ctx context.Context, what string) (func(bool), error) {
-			return claudeRoom.take(ctx, what)
+		Room: func(ctx context.Context, what string) (func(bool), func(), error) {
+			return claudeRoom.takeStarting(ctx, what)
 		},
 		Leave: claudeRoom.leave,
 		Env: func(ctx context.Context, env []string, configDir string) ([]string, error) {

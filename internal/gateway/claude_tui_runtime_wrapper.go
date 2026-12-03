@@ -108,7 +108,7 @@ func tuiRuntimeCheck(ctx context.Context, claude, bun func() (string, error)) (t
 		errs = append(errs, err)
 	} else {
 		d.Claude = p
-		free, err := tuiRuntimeSettings.Room(ctx, "a Claude Code version check")
+		free, _, err := tuiRuntimeSettings.Room(ctx, "a Claude Code version check")
 		if err != nil {
 			errs = append(errs, err)
 		} else {

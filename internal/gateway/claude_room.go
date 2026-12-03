@@ -29,12 +29,21 @@ import (
 // its next turn, then one waiting parkLongest on tool results; with neither,
 // it waits for one to end, claudeRoomWait at most, and is answered 503,
 // which routing passes to the next account or provider.
+//
+// The count alone did not hold a Claude TUI run, which is Claude Code with
+// its wrapper, tmux and MCP helper, ~250 MiB together: on a 2 GiB host the
+// bound from memory was 13, and 10 or 11 runs were OOM-killed six times in
+// an evening, the gateway with them. So a new one also waits while the
+// memory left (claudeMemHeadroom) holds no more, and while as many are
+// starting as claudeStartsMost: a gateway coming back up started every
+// conversation's Claude Code at once on one CPU.
 type claudeRoomT struct {
 	mu sync.Mutex
 	// live is how many Claude Code processes run; leaving how many of them
 	// magpie has asked to end, not ended yet; waiting how many asks wait
-	// for room
-	live, leaving, waiting int
+	// for room; starting how many of live have not said their process is
+	// up (takeStarting's up), claudeStartLongest at most
+	live, leaving, waiting, starting int
 	// freed is closed, and made anew, each time one ends, or a run comes
 	// to wait for its next turn (nudge), which may be let go for room
 	freed chan struct{}
@@ -90,6 +99,29 @@ const (
 	claudeRunMiB     = 128
 	claudeReserveMiB = 256
 )
+
+// claudeGrowMiB is what a new Claude Code is taken to grow to, as the
+// memory left is weighed for it: a TUI run's tree held 100–175 MiB
+// resident and 25–115 MiB more in swap, measured as the kernel killed them.
+const claudeGrowMiB = 256
+
+// claudeStartsMost is how many Claude Code processes may be starting at
+// once: two, or one a CPU.
+var claudeStartsMost = func() int { return max(2, runtime.NumCPU()) }
+
+// claudeStartLongest is how long a place counts as starting when its
+// process never says it is up.
+var claudeStartLongest = 30 * time.Second
+
+// claudeMemHeadroom is the memory left for magpie's processes, and
+// whether it is known (memHeadroom); tests give their own.
+var claudeMemHeadroom = func() (int64, bool) { return memHeadroom(memGOOS, memRoot) }
+
+// claudeMemNeed is the memory left a new Claude Code waits for, starting
+// those that are counted, as what they will grow to is not taken yet.
+func claudeMemNeed(starting int) int64 {
+	return int64(starting+1)*claudeGrowMiB<<20 + claudeReserveMiB<<20
+}
 
 var memRuns struct {
 	sync.Mutex
@@ -199,6 +231,76 @@ func memLimit(goos, root string) (int64, string) {
 	return limit, why
 }
 
+// memHeadroom is the memory magpie's processes may still take, in bytes,
+// and whether it is known: the least of MemAvailable and, for each cgroup
+// v2 it is under with a memory.max or memory.high, that limit less the
+// group's memory.current, its inactive file pages counted as free as the
+// kernel takes those back first. Not Linux, or nothing read, is unknown;
+// a cgroup v1 limit is not read.
+func memHeadroom(goos, root string) (int64, bool) {
+	if goos != "linux" {
+		return 0, false
+	}
+	var head int64
+	known := false
+	least := func(n int64) {
+		if !known || n < head {
+			head, known = n, true
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "proc/meminfo")); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if f := strings.Fields(line); len(f) >= 2 && f[0] == "MemAvailable:" {
+				if kb, err := strconv.ParseInt(f[1], 10, 64); err == nil {
+					least(kb << 10)
+				}
+			}
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(root, "proc/self/cgroup"))
+	if err != nil {
+		return head, known
+	}
+	cgroups := filepath.Join(root, "sys/fs/cgroup")
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		parts := strings.SplitN(line, ":", 3)
+		if len(parts) != 3 || parts[0] != "0" || parts[1] != "" {
+			continue
+		}
+		for dir := path.Clean("/" + parts[2]); ; dir = path.Dir(dir) {
+			d := filepath.Join(cgroups, dir)
+			if used, ok := readLimit(filepath.Join(d, "memory.current")); ok {
+				free := inactiveFile(filepath.Join(d, "memory.stat"))
+				for _, name := range []string{"memory.max", "memory.high"} {
+					if n, ok := readLimit(filepath.Join(d, name)); ok {
+						least(n - used + free)
+					}
+				}
+			}
+			if dir == "/" {
+				break
+			}
+		}
+	}
+	return head, known
+}
+
+// inactiveFile is a cgroup's memory.stat inactive_file, 0 when not read.
+func inactiveFile(stat string) int64 {
+	b, err := os.ReadFile(stat)
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[0] == "inactive_file" {
+			if n, err := strconv.ParseInt(f[1], 10, 64); err == nil {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
 // readLimit is a cgroup memory limit file's bytes; "max", a file not
 // there or not read, is none.
 func readLimit(path string) (int64, bool) {
@@ -213,12 +315,25 @@ func readLimit(path string) (int64, bool) {
 	return n, true
 }
 
-// take waits for room for one Claude Code process, what naming it in the
-// log, and gives the func that frees it once the process has ended; left
-// says magpie ended it (leave). An ask that finds the room full lets go of
-// an idle or long-parked run for it, unless enough are ending already, and
-// waits for one to end: claudeRoomWait at most, or as long as ctx lasts.
+// take is takeStarting for a process that never says it is up: its place
+// counts as starting for claudeStartLongest.
 func (c *claudeRoomT) take(ctx context.Context, what string) (func(left bool), error) {
+	free, _, err := c.takeStarting(ctx, what)
+	return free, err
+}
+
+// takeStarting waits for room for one Claude Code process, what naming it
+// in the log, and gives the func that frees it once the process has ended,
+// left saying magpie ended it (leave), and the func that says it is up:
+// until then, or claudeStartLongest, it counts among those starting. Room
+// is fewer than claudeRunsMost running, fewer than claudeStartsMost
+// starting, and, while any runs, memory left for one more
+// (claudeMemNeed); one that runs while nothing else does is let in
+// whatever is left, as only it could free any. An ask that finds no room
+// for want of a place or of memory lets go of an idle or long-parked run
+// for it, unless enough are ending already, and waits for one to end or
+// come up: claudeRoomWait at most, or as long as ctx lasts.
+func (c *claudeRoomT) takeStarting(ctx context.Context, what string) (free func(left bool), up func(), err error) {
 	var deadline <-chan time.Time
 	var timer *time.Timer
 	began := time.Now()
@@ -233,26 +348,43 @@ func (c *claudeRoomT) take(ctx context.Context, what string) (func(left bool), e
 			c.mu.Unlock()
 		}
 	}()
+	var lack string
 	for {
 		most, why := claudeRunsMost()
+		starts := claudeStartsMost()
+		head, headKnown := claudeMemHeadroom()
 		c.mu.Lock()
-		if most <= 0 || c.live < most {
+		need := claudeMemNeed(c.starting)
+		full := most > 0 && c.live >= most
+		short := headKnown && c.live > 0 && head < need
+		busy := c.starting >= starts
+		if !full && !short && !busy {
 			c.live++
+			c.starting++
 			c.mu.Unlock()
 			if waiting {
 				log.Printf("claude: %s had room after %s", what, time.Since(began).Round(time.Millisecond))
 			}
-			return c.release, nil
+			free, up := c.place()
+			return free, up, nil
+		}
+		switch {
+		case full:
+			lack = why
+		case short:
+			lack = fmt.Sprintf("%d MiB of memory left, %d MiB wanted for one more", head>>20, need>>20)
+		default:
+			lack = fmt.Sprintf("%d starting, %d may start at once", c.starting, starts)
 		}
 		if !waiting {
 			waiting = true
 			c.waiting++
-			log.Printf("claude: %s waits for room: %d Claude Code processes run, %d may (%s)", what, c.live, most, why)
+			log.Printf("claude: %s waits for room: %d Claude Code processes run, %d may (%s)", what, c.live, most, lack)
 		}
 		freed, live := c.freed, c.live
-		evict := c.live-c.leaving >= most && c.leaving < c.waiting
+		evict := (most > 0 && c.live-c.leaving >= most || short) && c.leaving < c.waiting
 		c.mu.Unlock()
-		if evict && letGoForRoom(most) {
+		if evict && letGoForRoom(max(most, live)) {
 			continue // what it let go ends soon: waited for below
 		}
 		if timer == nil {
@@ -264,12 +396,45 @@ func (c *claudeRoomT) take(ctx context.Context, what string) (func(left bool), e
 		case <-time.After(roomLook):
 			// a run parked since before comes to have waited parkLongest
 		case <-deadline:
-			log.Printf("claude: %s found no room in %s", what, claudeRoomWait)
-			return nil, &claudeFull{live: live, most: most, why: why, waited: claudeRoomWait}
+			log.Printf("claude: %s found no room in %s (%s)", what, claudeRoomWait, lack)
+			return nil, nil, &claudeFull{live: live, most: most, why: lack, waited: claudeRoomWait}
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		}
 	}
+}
+
+// place gives a place taken the funcs that free it and say it is up. Each
+// acts once; freeing says it is up first, and claudeStartLongest does if
+// nothing does before.
+func (c *claudeRoomT) place() (free func(left bool), up func()) {
+	var upOnce, freeOnce sync.Once
+	say := func() {
+		upOnce.Do(func() {
+			c.mu.Lock()
+			c.starting--
+			c.wakeLocked()
+			c.mu.Unlock()
+		})
+	}
+	timer := time.AfterFunc(claudeStartLongest, say)
+	up = func() {
+		timer.Stop()
+		say()
+	}
+	free = func(left bool) {
+		freeOnce.Do(func() {
+			up()
+			c.release(left)
+		})
+	}
+	return free, up
+}
+
+// wakeLocked has every ask waiting for room look again. c.mu is held.
+func (c *claudeRoomT) wakeLocked() {
+	close(c.freed)
+	c.freed = make(chan struct{})
 }
 
 // leave counts a process magpie has asked to end as ending, so asks
@@ -289,8 +454,7 @@ var roomLook = 5 * time.Second
 func (c *claudeRoomT) nudge() {
 	c.mu.Lock()
 	if c.waiting > 0 {
-		close(c.freed)
-		c.freed = make(chan struct{})
+		c.wakeLocked()
 	}
 	c.mu.Unlock()
 }
@@ -302,8 +466,7 @@ func (c *claudeRoomT) release(left bool) {
 	if left {
 		c.leaving--
 	}
-	close(c.freed)
-	c.freed = make(chan struct{})
+	c.wakeLocked()
 	c.mu.Unlock()
 }
 

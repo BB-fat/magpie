@@ -1754,7 +1754,7 @@ func (b *tuiRuntimeSubscriptionBridge) startInteractiveWithPromptImages(ctx cont
 	// The wrapper, its tmux and Claude Code take one place among the
 	// gateway's Claude Code processes, held while the run waits on tool
 	// calls and freed once, when the whole tree has ended.
-	freeRoom, err := tuiRuntimeSettings.Room(ctx, "a Claude TUI run on "+model)
+	freeRoom, roomUp, err := tuiRuntimeSettings.Room(ctx, "a Claude TUI run on "+model)
 	if err != nil {
 		run.finish()
 		return nil, nil, tuiRuntimeRoomError{err}
@@ -1813,10 +1813,13 @@ func (b *tuiRuntimeSubscriptionBridge) startInteractiveWithPromptImages(ctx cont
 		_, _ = io.Copy(&tuiRuntimeLockedWriter{run: run}, io.LimitReader(stderr, 1<<20))
 	}()
 	go func() {
+		// the wrapper's first line (bridge_ready, or the turn's
+		// system/init) comes once Claude Code is up: another may start
+		out := &tuiRuntimeUpOnOutput{r: stdout, up: roomUp}
 		if serve {
-			run.dispatchServe(stdout)
+			run.dispatchServe(out)
 		} else {
-			run.readInteractiveOneTurn(stdout)
+			run.readInteractiveOneTurn(out)
 		}
 		close(drained)
 	}()

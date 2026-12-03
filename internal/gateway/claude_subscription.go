@@ -6056,6 +6056,7 @@ func (r *subscriptionRun) launch() error {
 	if err != nil {
 		return err
 	}
+	claudeOOMAdjust(r.cmd.Process.Pid)
 	exited := make(chan struct{})
 	r.mu.Lock()
 	r.tree, r.exited = t, exited

@@ -427,6 +427,7 @@ func runClaudeTree(ctx context.Context, cmd *exec.Cmd, what string) error {
 	if err != nil {
 		return err
 	}
+	claudeOOMAdjust(cmd.Process.Pid)
 	return t.Wait()
 }
 

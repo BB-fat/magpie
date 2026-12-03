@@ -30,12 +30,12 @@ func TestClaudeTUIRuntimeQueuedRetryRechecksCompletedReply(t *testing.T) {
 	firstAtRoom, allowFirst, secondWaiting := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var roomCalls atomic.Int32
 
-	tuiRuntimeWithConfig(t, &tuiRuntimeConfig{Room: func(context.Context, string) (func(bool), error) {
+	tuiRuntimeWithConfig(t, &tuiRuntimeConfig{Room: func(context.Context, string) (func(bool), func(), error) {
 		if roomCalls.Add(1) == 1 {
 			close(firstAtRoom)
 			<-allowFirst
 		}
-		return func(bool) {}, nil
+		return func(bool) {}, func() {}, nil
 	}})
 	out := make(chan int, 2)
 	body := tuiRuntimeReplayBody("")

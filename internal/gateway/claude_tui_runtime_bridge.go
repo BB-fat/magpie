@@ -168,7 +168,7 @@ func resetTUIRuntime() {
 		CallbackBase:     func() string { return "http://127.0.0.1" },
 		AddCallback:      func(string) {},
 		DropCallback:     func(string) {},
-		Room:             func(context.Context, string) (func(bool), error) { return func(bool) {}, nil },
+		Room:             func(context.Context, string) (func(bool), func(), error) { return func(bool) {}, func() {}, nil },
 		Leave:            func() {},
 		Env: func(_ context.Context, env []string, configDir string) ([]string, error) {
 			return tuiRuntimeInClaudeDir(env, configDir), nil

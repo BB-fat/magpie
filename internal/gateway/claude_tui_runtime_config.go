@@ -48,10 +48,11 @@ type tuiRuntimeConfig struct {
 	AddCallback, DropCallback func(token string)
 
 	// Room takes a place in the gateway's room for Claude Code processes
-	// (claudeRoom) before a run's wrapper starts; the func it gives frees
-	// it once the whole process group has ended, left saying magpie ended
-	// it. Leave says a run magpie asked to end is ending.
-	Room  func(ctx context.Context, what string) (func(left bool), error)
+	// (claudeRoom) before a run's wrapper starts; free frees it once the
+	// whole process group has ended, left saying magpie ended it, and up
+	// says the process has come up, so another may start (claudeStartsMost).
+	// Leave says a run magpie asked to end is ending.
+	Room  func(ctx context.Context, what string) (free func(left bool), up func(), err error)
 	Leave func()
 
 	// Env completes a run's environment: the account's proxy, its Claude

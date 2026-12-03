@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"io"
 	"os/exec"
 	"sync"
 	"time"
@@ -36,17 +37,28 @@ func tuiRuntimeStartTree(cmd *exec.Cmd) (*tuiRuntimeProcTree, error) {
 	if err != nil {
 		return nil, err
 	}
+	// what the wrapper starts from now on is given the same
+	claudeOOMAdjust(cmd.Process.Pid)
 	return &tuiRuntimeProcTree{tree: t, pid: cmd.Process.Pid, seen: map[int]uint64{}}, nil
 }
 
-// look notes the wrapper's descendants as they are now.
+// look notes the wrapper's descendants as they are now, and gives one
+// seen the first time claudeOOMScoreAdj, in case it was started before the
+// wrapper had it.
 func (t *tuiRuntimeProcTree) look() {
 	found := tuiRuntimeDescendants(t.pid)
+	var fresh []int
 	t.mu.Lock()
 	for pid, start := range found {
+		if had, ok := t.seen[pid]; !ok || had != start {
+			fresh = append(fresh, pid)
+		}
 		t.seen[pid] = start
 	}
 	t.mu.Unlock()
+	for _, pid := range fresh {
+		claudeOOMAdjust(pid)
+	}
 }
 
 // rss is what the wrapper and every process seen under it hold resident,
@@ -87,4 +99,22 @@ func (t *tuiRuntimeProcTree) sweep() {
 	t.seen = map[int]uint64{}
 	t.mu.Unlock()
 	tuiRuntimeKillSeen(seen)
+}
+
+// upOnOutput reads r, and says up once the first of it is read.
+type tuiRuntimeUpOnOutput struct {
+	r    io.Reader
+	up   func()
+	said bool
+}
+
+func (o *tuiRuntimeUpOnOutput) Read(p []byte) (int, error) {
+	n, err := o.r.Read(p)
+	if n > 0 && !o.said {
+		o.said = true
+		if o.up != nil {
+			o.up()
+		}
+	}
+	return n, err
 }

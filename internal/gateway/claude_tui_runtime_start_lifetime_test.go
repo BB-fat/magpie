@@ -13,10 +13,10 @@ func TestClaudeTUIRuntimeClosedStartupCannotLaunch(t *testing.T) {
 	_, b := tuiRuntimeScRuntime(t)
 	atRoom, permit := make(chan struct{}), make(chan struct{})
 	var freed atomic.Int32
-	tuiRuntimeWithConfig(t, &tuiRuntimeConfig{Room: func(context.Context, string) (func(bool), error) {
+	tuiRuntimeWithConfig(t, &tuiRuntimeConfig{Room: func(context.Context, string) (func(bool), func(), error) {
 		close(atRoom)
 		<-permit
-		return func(bool) { freed.Add(1) }, nil
+		return func(bool) { freed.Add(1) }, func() {}, nil
 	}})
 	req, err := tuiRuntimeParseRequest([]byte(`{"model":"claude-opus-5-5","max_tokens":16,"messages":[{"role":"user","content":"hello"}]}`))
 	if err != nil {

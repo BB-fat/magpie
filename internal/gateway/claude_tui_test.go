@@ -41,8 +41,8 @@ func tuiAccount(t *testing.T, wrapper string) provider.Provider {
 		HelperArgv: []string{"/bin/false"},
 		MCPServer:  claudebridge.MCPServerName(),
 		TempRoot:   t.TempDir(),
-		Room: func(ctx context.Context, what string) (func(bool), error) {
-			return claudeRoom.take(ctx, what)
+		Room: func(ctx context.Context, what string) (func(bool), func(), error) {
+			return claudeRoom.takeStarting(ctx, what)
 		},
 		Leave: claudeRoom.leave,
 	})

@@ -1353,7 +1353,33 @@ How many may run (`claudeRunsMost`):
 - otherwise no bound: macOS, Windows, and a Linux whose limits can't be
   read. A limit not known is not a small one.
 
-An ask that finds no room (`take`):
+The count alone did not hold Claude TUI runs: a run's tree (Claude Code,
+the wrapper's Bun, tmux, the MCP helper) held ~250 MiB, 100–175 MiB of it
+resident and 25–115 MiB swapped, so the bound from memory let 10–11 runs
+in on a 2 GiB host, and the kernel OOM-killed them six times on 12-02,
+the gateway with them four of those times. Two more conditions hold a new
+place back (`takeStarting`), on top of the count:
+
+- **Memory left** (`claudeMemHeadroom`, `memHeadroom`, Linux only): the
+  least of MemAvailable and, for every cgroup v2 above magpie with a
+  `memory.max` or `memory.high`, that limit less its `memory.current`,
+  plus its `inactive_file` (page cache the kernel takes back first). A new
+  one waits while that is under `claudeMemNeed`: `claudeGrowMiB` (256 MiB)
+  for it and for each place still starting, plus `claudeReserveMiB`. One
+  asked while no Claude Code runs is let in whatever is left, as only a run
+  could free any. Unknown (not Linux, nothing read, cgroup v1) holds
+  nothing back.
+- **Starting at once** (`claudeStartsMost`: 2, or one a CPU): a place
+  counts as starting from `takeStarting` until its process says it is up
+  (`up`), it is freed, or `claudeStartLongest` (30s) passes. A TUI run is
+  up at its wrapper's first line (`tuiRuntimeUpOnOutput`: `bridge_ready`,
+  or its turn's `system/init`); the standard bridge, warm-ups and /usage
+  reads use `take`, which waits out `claudeStartLongest`. After a restart
+  every conversation came back at once and started its Claude Code on one
+  CPU; 15 minutes of replies waited 5–8 minutes for their first byte.
+
+An ask that finds no room (`take`), for want of a place or of memory
+(waiting only on those starting lets nothing go):
 
 1. lets go of the run idle longest, of any bridge. Its session is shelved,
    as a run pushed past `idleMost` is, so its conversation's next turn
@@ -1369,7 +1395,9 @@ A run being ended counts as `leaving`, so several waiting asks don't each
 let one go for the same room. After `claudeRoomWait` (2 minutes), or once
 the request's context ends, the ask gives up. A conversation's turn is
 answered 503 with "N Claude Code processes are running, as many as may run
-at once (why); none ended within …" and how to set the number. `start`
+at once (why); none ended within …" and how to set the number; why is the
+setting or memory bound, the memory left and wanted, or how many are
+starting. `start`
 doesn't retry without the saved session after such an error. A /usage read
 returns it as its error.
 
@@ -1431,6 +1459,22 @@ Each Claude Code a run starts logs its pid and model when it starts, and its
 run time, how it ended and its peak RSS (`proc.PeakRSS`, rusage
 `ru_maxrss`; not on Windows) when it ends: an OOM report's pid can be found
 in magpie's log.
+
+### Who the OOM killer takes (`claudeOOMAdjust`)
+
+On Linux each Claude Code magpie starts is given `oom_score_adj`
+`claudeOOMScoreAdj` (500) as it starts (`launch`, `runClaudeTree`, and a
+TUI run's wrapper in `tuiRuntimeStartTree`, which its tmux, Claude Code and
+MCP helper inherit; `tuiRuntimeProcTree.look` gives it again to each
+descendant it first sees). It is only raised, never lowered, and a write
+that fails changes nothing (`raiseOOMScore`); raising needs no privilege,
+so it holds under the service's empty `CapabilityBoundingSet`. With
+everything at 0 the kernel took the gateway four times on 12-02, and with
+it every conversation, and the users' session managers (100) more. Now a
+Claude Code goes first, and only its conversation is lost. A service with
+`MemoryMax` gets a cgroup OOM instead of the machine's, chosen the same way;
+`OOMPolicy=continue` keeps systemd from stopping the whole service when the
+kernel ends one of its processes.
 
 ## The run's working folder (`clientWorkDir`)
 
@@ -1830,7 +1874,7 @@ go test -tags nogui ./internal/netproxy/ -run '^TestEnvForBunWith' -count=1
 go test -tags nogui ./internal/claudebridge/ -run '^TestMCP' -count=1
 go test -tags nogui ./internal/gateway/ -run '^TestClaude(MCPName|ToolNames)' -count=1
 go test -tags nogui ./internal/gateway/ -run '^TestClaudeToolNamesComeBackAsDeclared$' -count=1
-go test -tags nogui ./internal/gateway/ -run 'TestClaudeRunsHeldToTheRoom|TestClaudeRoom|TestClaudeOneOffsTakeRoom|TestClaudeMemRuns|TestClaudeRunsMost|TestClaudeNoRoom' -count=1
+go test -tags nogui ./internal/gateway/ -run 'TestClaudeRunsHeldToTheRoom|TestClaudeRoom|TestClaudeOneOffsTakeRoom|TestClaudeMemRuns|TestClaudeRunsMost|TestClaudeNoRoom|TestClaudeMemHeadroom|TestRaiseOOMScore|TestClaudeTUITreeIsFirstForTheOOMKiller|TestClaudeTUIRunIsUpAtItsFirstLine' -count=1
 go test -tags nogui ./internal/cli/ -run '^TestClaudeCodeRuns' -count=1
 go test -tags nogui ./internal/gateway/ -run '^TestClaudeRunsNamesEachProcess$' -count=1
 go test -tags nogui ./internal/settings/ -run '^TestClaudeRunsMostIsMachineLocal$' -count=1
